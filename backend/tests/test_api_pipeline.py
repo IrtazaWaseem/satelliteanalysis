@@ -180,3 +180,15 @@ def test_error_handling_invalid_inputs(api_client: TestClient) -> None:
         },
     )
     assert bad_stereo.status_code == 422
+    # Unknown ESA WorldCover code -> 422
+    bad_landcover = api_client.post(
+        "/api/v1/flood-assessment",
+        json={
+            "elevation": 50,
+            "slope": 1.2,
+            "water_occurrence": 10,
+            "landcover": 999,
+            "flow_accumulation": 10,
+        },
+    )
+    assert bad_landcover.status_code == 422

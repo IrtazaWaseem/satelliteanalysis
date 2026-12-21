@@ -168,12 +168,12 @@ export function AnalysisReport({ data }: AnalysisReportProps) {
       caption: `Road & structure edges (density: ${(cv_metrics.edge_density * 100).toFixed(2)}%)`,
       src: cv_visuals.canny_edges,
     },
-    {
-      step: "06",
-      title: "Perspective Ortho-Warp",
-      caption: "4-point homogeneous warpPerspective rectification",
-      src: cv_visuals.perspective_warped,
-    },
+     {
+  step: "06",
+  title: "Perspective Warp Demo",
+  caption: "Simulated oblique-tilt rectification via 4-point warpPerspective",
+  src: cv_visuals.perspective_warped,
+},
   ];
 
   const reportBlocks = [

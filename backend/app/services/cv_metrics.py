@@ -1,4 +1,5 @@
 import base64
+from collections.abc import Sequence
 
 import cv2
 import numpy as np
@@ -32,21 +33,25 @@ def _encode_png_data_uri(
 
 def extract_cv_metrics(
     image_rgb: np.ndarray,
+    warp_src_pts: Sequence[Sequence[float]] | None = None,
 ) -> tuple[dict[str, float], dict[str, str]]:
-    """Extract classical OpenCV metrics and 6 Base64 PNG visual stages."""
+    """Extract classical OpenCV metrics and 6 Base64 PNG visual stages.
 
+    When ``warp_src_pts`` is omitted, stage 6 demonstrates a simulated
+    oblique-tilt perspective rectification using fixed corner offsets.
+    """
     if image_rgb.ndim != 3 or image_rgb.shape[2] != 3:
         raise ValueError("Expected an RGB image with shape (H, W, 3).")
 
     hsv = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2HSV)
 
-    # 1. Water mask (HSV blue/cyan segmentation)
-    lower_water = np.array([85, 40, 30], dtype=np.uint8)
+    # 1. Water mask (HSV blue/cyan segmentation, H in [86, 140])
+    lower_water = np.array([86, 40, 30], dtype=np.uint8)
     upper_water = np.array([140, 255, 255], dtype=np.uint8)
     water_mask = cv2.inRange(hsv, lower_water, upper_water)
     water_pct = float(np.mean(water_mask > 0) * 100.0)
 
-    # 2. Vegetation mask (HSV green foliage segmentation)
+    # 2. Vegetation mask (HSV green foliage segmentation, H in [30, 85])
     lower_veg = np.array([30, 35, 25], dtype=np.uint8)
     upper_veg = np.array([85, 255, 255], dtype=np.uint8)
     vegetation_mask = cv2.inRange(hsv, lower_veg, upper_veg)
@@ -85,17 +90,22 @@ def extract_cv_metrics(
     canny_edges = cv2.Canny(gray, threshold1=100, threshold2=200)
     edge_density = float(np.mean(canny_edges > 0))
 
-    # 6. 4-point perspective ortho-rectification warp
+    # 6. 4-point perspective warp (custom corners or simulated oblique-tilt correction)
     h, w = image_rgb.shape[:2]
-    src_pts = np.array(
-        [
-            [0.06 * w, 0.08 * h],
-            [0.94 * w, 0.04 * h],
-            [0.04 * w, 0.96 * h],
-            [0.92 * w, 0.92 * h],
-        ],
-        dtype=np.float32,
-    )
+    if warp_src_pts is not None:
+        src_pts = np.array(warp_src_pts, dtype=np.float32)
+        if src_pts.shape != (4, 2):
+            raise ValueError("warp_src_pts must contain exactly 4 (x, y) points.")
+    else:
+        src_pts = np.array(
+            [
+                [0.06 * w, 0.08 * h],
+                [0.94 * w, 0.04 * h],
+                [0.04 * w, 0.96 * h],
+                [0.92 * w, 0.92 * h],
+            ],
+            dtype=np.float32,
+        )
     dst_pts = np.array(
         [
             [0.0, 0.0],

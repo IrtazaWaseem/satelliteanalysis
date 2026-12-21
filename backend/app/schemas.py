@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-
+from typing import Literal
 
 class ClassProbability(BaseModel):
     label: str = Field(..., min_length=1)
@@ -69,11 +69,14 @@ class TerrainAnalysisResponse(BaseModel):
     intelligence_report: GeospatialReportResponse
 
 
+EsaWorldCoverCode = Literal[10, 20, 30, 40, 50, 60, 80, 90, 95, 100]
+
+
 class FloodAssessmentRequest(BaseModel):
     elevation: float
     slope: float = Field(..., ge=0)
     water_occurrence: float = Field(..., ge=0, le=100)
-    landcover: int
+    landcover: EsaWorldCoverCode
     flow_accumulation: float = Field(..., ge=0)
 
 

@@ -54,12 +54,39 @@ def _compute_ssd_disparity(
             borderType=cv2.BORDER_REPLICATE,
         )
 
+        # Mask left-border occluded columns where right[x - d] is out of bounds.
+        if d > 0:
+            ssd_cost[:, :d] = np.inf
+
         better = ssd_cost < min_cost
         min_cost = np.where(better, ssd_cost, min_cost)
         best_disp = np.where(better, float(d), best_disp)
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     return best_disp, elapsed_ms
+
+
+def _render_depth_heatmap(
+    depth_map: np.ndarray,
+    valid_mask: np.ndarray,
+) -> np.ndarray:
+    """Render metric depth heatmap with invalid (d == 0) pixels masked black."""
+    h, w = depth_map.shape
+    if not np.any(valid_mask):
+        return np.zeros((h, w, 3), dtype=np.uint8)
+
+    valid_depths = depth_map[valid_mask]
+    p5, p95 = np.percentile(valid_depths, [5, 95])
+    span = max(float(p95 - p5), 1e-3)
+
+    norm = np.zeros((h, w), dtype=np.float32)
+    norm[valid_mask] = np.clip((valid_depths - p5) / span, 0.0, 1.0) * 255.0
+
+    # Invert valid depths so closer/elevated surfaces glow warmer; mask invalid pixels black.
+    depth_uint8 = 255 - norm.astype(np.uint8)
+    depth_heatmap = cv2.applyColorMap(depth_uint8, cv2.COLORMAP_INFERNO)
+    depth_heatmap[~valid_mask] = 0
+    return depth_heatmap
 
 
 def compute_stereo_depth(
@@ -134,24 +161,17 @@ def compute_stereo_depth(
             min_depth = float(np.min(valid_depths))
             max_depth = float(np.max(valid_depths))
             mean_disp = float(np.mean(disp[valid_mask]))
-            p5, p95 = np.percentile(valid_depths, [5, 95])
-            depth_clipped = np.clip(depth_map, p5, max(p95, p5 + 1e-3))
         else:
             mean_depth = min_depth = max_depth = mean_disp = 0.0
-            depth_clipped = depth_map
 
         # Disparity heatmap (warmer = higher disparity / closer object)
         disp_norm = np.empty_like(disp, dtype=np.float32)
         cv2.normalize(disp, disp_norm, 0.0, 255.0, cv2.NORM_MINMAX)
         disp_uint8 = disp_norm.astype(np.uint8)
         disp_heatmap = cv2.applyColorMap(disp_uint8, cv2.COLORMAP_TURBO)
+        disp_heatmap[~valid_mask] = 0
 
-        # Depth heatmap (inverted so closer / elevated surfaces glow brighter)
-        depth_f32 = depth_clipped.astype(np.float32)
-        depth_norm = np.empty_like(depth_f32, dtype=np.float32)
-        cv2.normalize(depth_f32, depth_norm, 0.0, 255.0, cv2.NORM_MINMAX)
-        depth_uint8 = (255 - depth_norm.astype(np.uint8))
-        depth_heatmap = cv2.applyColorMap(depth_uint8, cv2.COLORMAP_INFERNO)
+        depth_heatmap = _render_depth_heatmap(depth_map, valid_mask)
 
         results.append(
             {

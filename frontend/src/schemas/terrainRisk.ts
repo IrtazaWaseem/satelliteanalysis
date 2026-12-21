@@ -127,12 +127,16 @@ export type TerrainAnalysisResponse = z.infer<
   typeof TerrainAnalysisResponseSchema
 >;
 
-export interface HealthCheckResult {
-  status: string;
-  llm_provider?: string;
-  hf_vision?: string;
-  vit_verify?: string;
-}
+export const HealthCheckResultSchema = z.object({
+  status: z.string().min(1),
+  llm_provider: z.string().optional(),
+  gemini_model: z.string().optional(),
+  gemini_configured: z.boolean().optional(),
+  hf_vision: z.boolean().optional(),
+  vit_verify: z.boolean().optional(),
+});
+
+export type HealthCheckResult = z.infer<typeof HealthCheckResultSchema>;
 
 export async function checkBackendHealth(
   customUrl?: string
@@ -145,7 +149,8 @@ export async function checkBackendHealth(
   if (!res.ok) {
     throw new Error(`Health check failed (${res.status}).`);
   }
-  return (await res.json()) as HealthCheckResult;
+  const rawJson: unknown = await res.json();
+  return HealthCheckResultSchema.parse(rawJson);
 }
 
 export async function analyzeTerrainImage(
@@ -194,11 +199,18 @@ export async function regenerateReport(
   return GeospatialReportResponseSchema.parse(rawJson);
 }
 
+const ESA_WORLDCOVER_CODES = new Set([10, 20, 30, 40, 50, 60, 80, 90, 95, 100]);
+
 export const FloodAssessmentRequestSchema = z.object({
   elevation: z.number(),
   slope: z.number().min(0),
   water_occurrence: z.number().min(0).max(100),
-  landcover: z.number().int(),
+  landcover: z
+    .number()
+    .int()
+    .refine((code) => ESA_WORLDCOVER_CODES.has(code), {
+      message: "Invalid ESA WorldCover class code.",
+    }),
   flow_accumulation: z.number().min(0),
 });
 

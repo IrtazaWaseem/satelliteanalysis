@@ -1,8 +1,10 @@
+import logging
 from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
 from app.schemas import (
@@ -25,6 +27,52 @@ from app.services.reporting import build_initial_report, synthesize_report
 from app.services.risk_assessment import predict_flood_susceptibility
 from app.services.stereo import compute_stereo_depth
 
+logger = logging.getLogger(__name__)
+
+
+def _run_analysis_pipeline(
+    bundle: ModelBundle,
+    image_bytes: bytes,
+) -> TerrainAnalysisResponse:
+    image_rgb = decode_image_bytes(image_bytes)
+    metrics, visuals = extract_cv_metrics(image_rgb)
+    land_cover = predict_land_cover(bundle, image_rgb)
+
+    cv_metrics = CvMetrics(**metrics)
+    cv_visuals = CvVisualStages(**visuals)
+    intelligence_report = build_initial_report(
+        image_rgb=image_rgb,
+        land_cover=land_cover,
+        cv_metrics=cv_metrics,
+    )
+    return TerrainAnalysisResponse(
+        land_cover=land_cover,
+        cv_metrics=cv_metrics,
+        cv_visuals=cv_visuals,
+        intelligence_report=intelligence_report,
+    )
+
+
+def _run_stereo_pipeline(
+    left_bytes: bytes,
+    right_bytes: bytes,
+    window_size: str,
+    baseline_m: float,
+    focal_length_px: float,
+    max_disparity: int,
+) -> StereoDepthResponse:
+    left_rgb = decode_image_bytes(left_bytes)
+    right_rgb = decode_image_bytes(right_bytes)
+    payload = compute_stereo_depth(
+        left_rgb=left_rgb,
+        right_rgb=right_rgb,
+        window_mode=window_size,
+        baseline_m=baseline_m,
+        focal_length_px=focal_length_px,
+        max_disparity=max_disparity,
+    )
+    return StereoDepthResponse.model_validate(payload)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -36,7 +84,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Terrain Analysis API",
-    version="1.3.0",
+    version="1.3.1",
     lifespan=lifespan,
 )
 
@@ -97,35 +145,20 @@ async def analyze_terrain(
         )
 
     try:
-        image_rgb = decode_image_bytes(image_bytes)
-        metrics, visuals = extract_cv_metrics(image_rgb)
-
         bundle: ModelBundle = request.app.state.models
-        land_cover = predict_land_cover(bundle, image_rgb)
-
-        cv_metrics = CvMetrics(**metrics)
-        cv_visuals = CvVisualStages(**visuals)
-        intelligence_report = build_initial_report(
-            image_rgb=image_rgb,
-            land_cover=land_cover,
-            cv_metrics=cv_metrics,
+        return await run_in_threadpool(
+            _run_analysis_pipeline,
+            bundle,
+            image_bytes,
         )
-
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
     except Exception as exc:
+        logger.exception("Image analysis failed.")
         raise HTTPException(
             status_code=500,
             detail="Image analysis failed.",
         ) from exc
-
-    return TerrainAnalysisResponse(
-        land_cover=land_cover,
-        cv_metrics=cv_metrics,
-        cv_visuals=cv_visuals,
-        intelligence_report=intelligence_report,
-    )
 
 
 @app.post(
@@ -147,6 +180,7 @@ def regenerate_report(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception("Report regeneration failed.")
         raise HTTPException(
             status_code=500,
             detail="Report regeneration failed.",
@@ -174,6 +208,7 @@ def flood_assessment(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception("Flood assessment failed.")
         raise HTTPException(
             status_code=500,
             detail="Flood assessment failed.",
@@ -226,22 +261,20 @@ async def stereo_compute_depth(
         )
 
     try:
-        left_rgb = decode_image_bytes(left_bytes)
-        right_rgb = decode_image_bytes(right_bytes)
-        payload = compute_stereo_depth(
-            left_rgb=left_rgb,
-            right_rgb=right_rgb,
-            window_mode=window_size,
-            baseline_m=baseline_m,
-            focal_length_px=focal_length_px,
-            max_disparity=max_disparity,
+        return await run_in_threadpool(
+            _run_stereo_pipeline,
+            left_bytes,
+            right_bytes,
+            window_size,
+            baseline_m,
+            focal_length_px,
+            max_disparity,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception("Stereo depth computation failed.")
         raise HTTPException(
             status_code=500,
             detail="Stereo depth computation failed.",
         ) from exc
-
-    return StereoDepthResponse.model_validate(payload)

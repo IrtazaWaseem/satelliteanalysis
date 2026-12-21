@@ -1,6 +1,8 @@
 import json
+import logging
 import re
 import threading
+import time
 from typing import Any, cast
 
 import numpy as np
@@ -14,6 +16,11 @@ from app.schemas import (
     ReportSections,
     VitVerification,
 )
+
+logger = logging.getLogger(__name__)
+
+# Retry Hugging Face model downloads/loading after a transient failure cooldown.
+_HF_RETRY_COOLDOWN_SECONDS = 60.0
 
 # Maps EuroSAT land-cover classes to ImageNet-1k scene keywords for ViT cross-checking.
 EUROSAT_VIT_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -36,15 +43,21 @@ _gemini_client: Any = None
 
 _blip_processor: Any = None
 _blip_model: Any = None
-_blip_failed: bool = False
+_blip_failed_at: float | None = None
 
 _vit_processor: Any = None
 _vit_model: Any = None
-_vit_failed: bool = False
+_vit_failed_at: float | None = None
 
 _qwen_tokenizer: Any = None
 _qwen_model: Any = None
-_qwen_failed: bool = False
+_qwen_failed_at: float | None = None
+
+
+def _in_cooldown(failed_at: float | None) -> bool:
+    if failed_at is None:
+        return False
+    return (time.monotonic() - failed_at) < _HF_RETRY_COOLDOWN_SECONDS
 
 
 def _get_device() -> str:
@@ -54,6 +67,23 @@ def _get_device() -> str:
         return "cuda" if torch.cuda.is_available() else "cpu"
     except Exception:
         return "cpu"
+
+
+def _move_inputs_to_device(
+    inputs: Any,
+    device: str,
+    dtype: Any,
+) -> dict[str, Any]:
+    """Move HF BatchFeature tensors to device; cast only floating-point tensors to dtype."""
+    moved: dict[str, Any] = {}
+    for key, value in inputs.items():
+        if hasattr(value, "is_floating_point") and value.is_floating_point():
+            moved[key] = value.to(device=device, dtype=dtype)
+        elif hasattr(value, "to"):
+            moved[key] = value.to(device=device)
+        else:
+            moved[key] = value
+    return moved
 
 
 def _get_gemini_client() -> Any | None:
@@ -72,20 +102,21 @@ def _get_gemini_client() -> Any | None:
             _gemini_client = genai.Client(api_key=settings.gemini_api_key)
             return _gemini_client
         except Exception:
+            logger.exception("Failed to initialize google-genai client.")
             return None
 
 
 def _ensure_blip_loaded() -> bool:
-    global _blip_processor, _blip_model, _blip_failed
+    global _blip_processor, _blip_model, _blip_failed_at
     if _blip_model is not None and _blip_processor is not None:
         return True
-    if _blip_failed:
+    if _in_cooldown(_blip_failed_at):
         return False
 
     with _vision_lock:
         if _blip_model is not None and _blip_processor is not None:
             return True
-        if _blip_failed:
+        if _in_cooldown(_blip_failed_at):
             return False
         try:
             import torch
@@ -105,23 +136,25 @@ def _ensure_blip_loaded() -> bool:
             model.eval()
             _blip_processor = processor
             _blip_model = model
+            _blip_failed_at = None
             return True
         except Exception:
-            _blip_failed = True
+            logger.exception("Failed to load BLIP model '%s'.", settings.blip_model_id)
+            _blip_failed_at = time.monotonic()
             return False
 
 
 def _ensure_vit_loaded() -> bool:
-    global _vit_processor, _vit_model, _vit_failed
+    global _vit_processor, _vit_model, _vit_failed_at
     if _vit_model is not None and _vit_processor is not None:
         return True
-    if _vit_failed:
+    if _in_cooldown(_vit_failed_at):
         return False
 
     with _vision_lock:
         if _vit_model is not None and _vit_processor is not None:
             return True
-        if _vit_failed:
+        if _in_cooldown(_vit_failed_at):
             return False
         try:
             import torch
@@ -141,23 +174,25 @@ def _ensure_vit_loaded() -> bool:
             model.eval()
             _vit_processor = processor
             _vit_model = model
+            _vit_failed_at = None
             return True
         except Exception:
-            _vit_failed = True
+            logger.exception("Failed to load ViT model '%s'.", settings.vit_model_id)
+            _vit_failed_at = time.monotonic()
             return False
 
 
 def _ensure_qwen_loaded() -> bool:
-    global _qwen_tokenizer, _qwen_model, _qwen_failed
+    global _qwen_tokenizer, _qwen_model, _qwen_failed_at
     if _qwen_model is not None and _qwen_tokenizer is not None:
         return True
-    if _qwen_failed:
+    if _in_cooldown(_qwen_failed_at):
         return False
 
     with _llm_lock:
         if _qwen_model is not None and _qwen_tokenizer is not None:
             return True
-        if _qwen_failed:
+        if _in_cooldown(_qwen_failed_at):
             return False
         try:
             import torch
@@ -177,9 +212,11 @@ def _ensure_qwen_loaded() -> bool:
             model.eval()
             _qwen_tokenizer = tokenizer
             _qwen_model = model
+            _qwen_failed_at = None
             return True
         except Exception:
-            _qwen_failed = True
+            logger.exception("Failed to load HF LLM '%s'.", settings.hf_llm_model_id)
+            _qwen_failed_at = time.monotonic()
             return False
 
 
@@ -203,11 +240,12 @@ def generate_blip_caption(
         device = _get_device()
         dtype = torch.float16 if device == "cuda" else torch.float32
         pil_img = Image.fromarray(image_rgb).convert("RGB")
-        inputs = _blip_processor(
+        raw_inputs = _blip_processor(
             images=pil_img,
             text="an aerial satellite image of",
             return_tensors="pt",
-        ).to(device, dtype)
+        )
+        inputs = _move_inputs_to_device(raw_inputs, device=device, dtype=dtype)
 
         with torch.no_grad():
             output_ids = _blip_model.generate(**inputs, max_new_tokens=40)
@@ -217,6 +255,7 @@ def generate_blip_caption(
         ).strip()
         return caption or f"Overhead satellite view consistent with {fallback_label}."
     except Exception:
+        logger.exception("BLIP caption generation failed; using fallback caption.")
         return f"Overhead satellite view showing features consistent with {fallback_label}."
 
 
@@ -247,9 +286,8 @@ def verify_with_vit(
         device = _get_device()
         dtype = torch.float16 if device == "cuda" else torch.float32
         pil_img = Image.fromarray(image_rgb).convert("RGB")
-        inputs = _vit_processor(images=pil_img, return_tensors="pt").to(
-            device, dtype
-        )
+        raw_inputs = _vit_processor(images=pil_img, return_tensors="pt")
+        inputs = _move_inputs_to_device(raw_inputs, device=device, dtype=dtype)
 
         with torch.no_grad():
             logits = _vit_model(**inputs).logits
@@ -274,6 +312,7 @@ def verify_with_vit(
             status=status,
         )
     except Exception:
+        logger.exception("ViT verification failed; skipping scene check.")
         return VitVerification(
             model_name=settings.vit_model_id,
             top_label="Inference error",
@@ -372,6 +411,10 @@ def _try_gemini(
         )
         raw_output = str(getattr(interaction, "output_text", "") or "")
         if not raw_output.strip():
+            logger.warning(
+                "Gemini model '%s' returned empty output_text.",
+                settings.gemini_model,
+            )
             return None
 
         try:
@@ -379,11 +422,19 @@ def _try_gemini(
         except Exception:
             parsed = _extract_json_object(raw_output)
             if not parsed:
+                logger.warning(
+                    "Gemini model '%s' returned non-JSON payload; falling back.",
+                    settings.gemini_model,
+                )
                 return None
             sections = ReportSections.model_validate(parsed)
 
         return sections, settings.gemini_model
     except Exception:
+        logger.exception(
+            "Gemini report synthesis failed for model '%s'; falling back.",
+            settings.gemini_model,
+        )
         return None
 
 
@@ -428,9 +479,11 @@ def _try_qwen_transformers(
         )
         parsed = _extract_json_object(raw_output)
         if not parsed:
+            logger.warning("HF LLM '%s' returned non-JSON output.", settings.hf_llm_model_id)
             return None
         return ReportSections.model_validate(parsed), settings.hf_llm_model_id
     except Exception:
+        logger.exception("HF LLM '%s' generation failed; falling back.", settings.hf_llm_model_id)
         return None
 
 
