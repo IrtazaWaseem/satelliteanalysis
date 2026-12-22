@@ -5,29 +5,52 @@ const DEFAULT_API_URL = (
   import.meta.env.VITE_API_URL ?? "http://localhost:8000"
 ).replace(/\/+$/, "");
 
+const REQUEST_TIMEOUT_MS = 180_000;
+const HEALTH_TIMEOUT_MS = 15_000;
+
 function normalizeUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const scheme = /^(localhost|127\.)/i.test(trimmed) ? "http://" : "https://";
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : scheme + trimmed);
+    return parsed.origin;
+  } catch {
+    return "";
+  }
 }
 
 export function getApiBaseUrl(): string {
   if (typeof window === "undefined") {
     return DEFAULT_API_URL;
   }
-  const saved = window.localStorage.getItem(API_URL_STORAGE_KEY);
-  return saved ? normalizeUrl(saved) : DEFAULT_API_URL;
+  try {
+    const saved = window.localStorage.getItem(API_URL_STORAGE_KEY);
+    return (saved && normalizeUrl(saved)) || DEFAULT_API_URL;
+  } catch {
+    return DEFAULT_API_URL;
+  }
 }
 
 export function setApiBaseUrl(rawUrl: string): string {
   const normalized = normalizeUrl(rawUrl) || DEFAULT_API_URL;
   if (typeof window !== "undefined") {
-    window.localStorage.setItem(API_URL_STORAGE_KEY, normalized);
+    try {
+      window.localStorage.setItem(API_URL_STORAGE_KEY, normalized);
+    } catch {
+      // Ignore storage quota / privacy-mode errors.
+    }
   }
   return normalized;
 }
 
 export function resetApiBaseUrl(): string {
   if (typeof window !== "undefined") {
-    window.localStorage.removeItem(API_URL_STORAGE_KEY);
+    try {
+      window.localStorage.removeItem(API_URL_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
   }
   return DEFAULT_API_URL;
 }
@@ -39,16 +62,31 @@ function buildHeaders(extra?: Record<string, string>): Record<string, string> {
   };
 }
 
+function parseSchema<T>(schema: z.ZodType<T>, raw: unknown, label: string): T {
+  const result = schema.safeParse(raw);
+  if (!result.success) {
+    throw new Error(`Received an unexpected ${label} response from the backend.`);
+  }
+  return result.data;
+}
+
 async function parseErrorDetail(res: Response, fallback: string): Promise<string> {
   try {
     const errorBody: unknown = await res.json();
     if (
       typeof errorBody === "object" &&
       errorBody !== null &&
-      "detail" in errorBody &&
-      typeof errorBody.detail === "string"
+      "detail" in errorBody
     ) {
-      return errorBody.detail;
+      if (typeof errorBody.detail === "string") {
+        return errorBody.detail;
+      }
+      if (Array.isArray(errorBody.detail) && errorBody.detail.length > 0) {
+        const first = errorBody.detail[0] as { msg?: string };
+        if (typeof first?.msg === "string") {
+          return first.msg;
+        }
+      }
     }
   } catch {
     // Keep fallback if response body is not JSON.
@@ -142,15 +180,19 @@ export async function checkBackendHealth(
   customUrl?: string
 ): Promise<HealthCheckResult> {
   const baseUrl = customUrl ? normalizeUrl(customUrl) : getApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error("Invalid backend API URL.");
+  }
   const res = await fetch(`${baseUrl}/health`, {
     method: "GET",
     headers: buildHeaders(),
+    signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
   });
   if (!res.ok) {
     throw new Error(`Health check failed (${res.status}).`);
   }
   const rawJson: unknown = await res.json();
-  return HealthCheckResultSchema.parse(rawJson);
+  return parseSchema(HealthCheckResultSchema, rawJson, "health check");
 }
 
 export async function analyzeTerrainImage(
@@ -163,6 +205,7 @@ export async function analyzeTerrainImage(
     method: "POST",
     headers: buildHeaders(),
     body: formData,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -170,7 +213,7 @@ export async function analyzeTerrainImage(
   }
 
   const rawJson: unknown = await res.json();
-  return TerrainAnalysisResponseSchema.parse(rawJson);
+  return parseSchema(TerrainAnalysisResponseSchema, rawJson, "terrain analysis");
 }
 
 export interface RegenerateReportParams {
@@ -189,6 +232,7 @@ export async function regenerateReport(
     method: "POST",
     headers: buildHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(params),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -196,14 +240,14 @@ export async function regenerateReport(
   }
 
   const rawJson: unknown = await res.json();
-  return GeospatialReportResponseSchema.parse(rawJson);
+  return parseSchema(GeospatialReportResponseSchema, rawJson, "report");
 }
 
 const ESA_WORLDCOVER_CODES = new Set([10, 20, 30, 40, 50, 60, 80, 90, 95, 100]);
 
 export const FloodAssessmentRequestSchema = z.object({
-  elevation: z.number(),
-  slope: z.number().min(0),
+  elevation: z.number().min(-500).max(9000),
+  slope: z.number().min(0).max(90),
   water_occurrence: z.number().min(0).max(100),
   landcover: z
     .number()
@@ -233,6 +277,7 @@ export async function assessFloodSusceptibility(
     method: "POST",
     headers: buildHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(data),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -240,7 +285,7 @@ export async function assessFloodSusceptibility(
   }
 
   const rawJson: unknown = await res.json();
-  return FloodAssessmentResponseSchema.parse(rawJson);
+  return parseSchema(FloodAssessmentResponseSchema, rawJson, "flood assessment");
 }
 
 export const StereoWindowResultSchema = z.object({
@@ -293,6 +338,7 @@ export async function computeStereoDepth(
     method: "POST",
     headers: buildHeaders(),
     body: formData,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -300,5 +346,5 @@ export async function computeStereoDepth(
   }
 
   const rawJson: unknown = await res.json();
-  return StereoDepthResponseSchema.parse(rawJson);
+  return parseSchema(StereoDepthResponseSchema, rawJson, "stereo depth");
 }

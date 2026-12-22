@@ -5,12 +5,13 @@ from typing import Any, cast
 import joblib
 import keras
 import numpy as np
+import tensorflow as tf
 from PIL import Image, UnidentifiedImageError
 
-from app.schemas import (
-    ClassProbability,
-    LandCoverPrediction,
-)
+from app.schemas import ClassProbability, LandCoverPrediction
+
+for _gpu in tf.config.list_physical_devices("GPU"):
+    tf.config.experimental.set_memory_growth(_gpu, True)
 
 # This order must exactly match the class order used during CNN training.
 EUROSAT_CLASSES: list[str] = [
@@ -25,6 +26,8 @@ EUROSAT_CLASSES: list[str] = [
     "River",
     "SeaLake",
 ]
+
+MAX_PIXELS = 4096 * 4096
 
 
 class ModelBundle:
@@ -60,10 +63,17 @@ class ModelBundle:
 def decode_image_bytes(image_bytes: bytes) -> np.ndarray:
     try:
         with Image.open(io.BytesIO(image_bytes)) as img:
-            rgb = img.convert("RGB")
-            return np.asarray(rgb, dtype=np.uint8)
-
-    except (UnidentifiedImageError, OSError) as exc:
+            if img.format not in {"JPEG", "PNG", "WEBP"}:
+                raise ValueError("Only JPEG, PNG, or WebP images are accepted.")
+            if img.width * img.height > MAX_PIXELS:
+                raise ValueError("Image resolution exceeds 16 megapixels.")
+            return np.asarray(img.convert("RGB"), dtype=np.uint8)
+    except (
+        UnidentifiedImageError,
+        Image.DecompressionBombError,
+        OSError,
+        SyntaxError,
+    ) as exc:
         raise ValueError("The uploaded file is not a valid image.") from exc
 
 
@@ -89,6 +99,9 @@ def predict_land_cover(
 
     if top_k < 1:
         raise ValueError("top_k must be at least 1.")
+
+    if image_rgb.std(axis=(0, 1)).max() < 5.0:
+        raise ValueError("Image is blank or nearly uniform.")
 
     target_h, target_w = _infer_cnn_input_size(bundle.cnn_model)
 

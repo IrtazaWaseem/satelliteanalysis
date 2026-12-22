@@ -1,4 +1,3 @@
-
 import { useState, type FormEvent } from "react";
 
 import {
@@ -41,10 +40,7 @@ export function FloodAssessment() {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  function handleChange(
-    field: keyof FloodFormData,
-    value: string
-  ) {
+  function handleChange(field: keyof FloodFormData, value: string) {
     setForm((previous) => ({
       ...previous,
       [field]: value,
@@ -89,9 +85,7 @@ export function FloodAssessment() {
     setError(null);
   }
 
-  const scorePercent = result
-    ? (result.model_score * 100).toFixed(1)
-    : "0.0";
+  const scorePercent = result ? (result.model_score * 100).toFixed(1) : "0.0";
 
   return (
     <div className="flood-assessment">
@@ -100,8 +94,8 @@ export function FloodAssessment() {
           <p className="workspace-eyebrow">GEOGRAPHICAL ANALYSIS</p>
           <h2>Flood Susceptibility Assessment</h2>
           <p>
-            Enter geographical features to assess susceptibility
-            using the trained MLP model.
+            Enter geographical features to assess susceptibility using the
+            trained MLP model.
           </p>
         </div>
 
@@ -119,6 +113,8 @@ export function FloodAssessment() {
             <span>Elevation (metres)</span>
             <input
               type="number"
+              min="-500"
+              max="9000"
               step="any"
               required
               value={form.elevation}
@@ -126,7 +122,7 @@ export function FloodAssessment() {
               placeholder="e.g. 85.77"
               disabled={isSubmitting}
             />
-            <small>Height above sea level.</small>
+            <small>Height above sea level (-500 to 9000 m).</small>
           </label>
 
           <label className="flood-field">
@@ -134,14 +130,15 @@ export function FloodAssessment() {
             <input
               type="number"
               min="0"
+              max="90"
               step="any"
               required
               value={form.slope}
               onChange={(e) => handleChange("slope", e.target.value)}
-              placeholder="e.g. 0.0039"
+              placeholder="e.g. 0.2"
               disabled={isSubmitting}
             />
-            <small>Terrain steepness in degrees.</small>
+            <small>Terrain steepness (0 to 90 degrees).</small>
           </label>
 
           <label className="flood-field">
@@ -153,9 +150,7 @@ export function FloodAssessment() {
               step="any"
               required
               value={form.water_occurrence}
-              onChange={(e) =>
-                handleChange("water_occurrence", e.target.value)
-              }
+              onChange={(e) => handleChange("water_occurrence", e.target.value)}
               placeholder="0 to 100"
               disabled={isSubmitting}
             />
@@ -191,10 +186,10 @@ export function FloodAssessment() {
               onChange={(e) =>
                 handleChange("flow_accumulation", e.target.value)
               }
-              placeholder="e.g. 29"
+              placeholder="e.g. 1.0"
               disabled={isSubmitting}
             />
-            <small>Upstream flow accumulation value.</small>
+            <small>Upstream flow accumulation (typical range 0 to 2.5).</small>
           </label>
         </div>
 
@@ -249,9 +244,9 @@ export function FloodAssessment() {
             </div>
 
             <p className="muted-label">
-              This is the model's sigmoid output, not a calibrated
-              real-world flood probability. The classification uses
-              the 0.5 threshold.
+              This is the model&apos;s sigmoid output, not a calibrated
+              real-world flood probability. The classification uses the 0.5
+              threshold.
             </p>
           </article>
         </section>

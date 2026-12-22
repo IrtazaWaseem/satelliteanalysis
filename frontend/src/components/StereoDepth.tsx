@@ -144,7 +144,9 @@ export function StereoDepth() {
               <span className="dropzone-title">
                 {leftFile ? leftFile.name : "Upload Left Stereo Image"}
               </span>
-              <span className="dropzone-subtitle">PNG, JPG, or WebP (max 10 MB)</span>
+              <span className="dropzone-subtitle">
+                PNG, JPG, or WebP (max 10 MB)
+              </span>
               <input
                 id="stereo-left-input"
                 type="file"
@@ -170,7 +172,9 @@ export function StereoDepth() {
               <span className="dropzone-title">
                 {rightFile ? rightFile.name : "Upload Right Stereo Image"}
               </span>
-              <span className="dropzone-subtitle">Must match Left resolution</span>
+              <span className="dropzone-subtitle">
+                Must match Left resolution
+              </span>
               <input
                 id="stereo-right-input"
                 type="file"
@@ -197,13 +201,14 @@ export function StereoDepth() {
             <span>SSD Window Size</span>
             <select
               value={windowSize}
-              onChange={(e) =>
-                setWindowSize(e.target.value as "both" | "3x3" | "20x20")
-              }
+              onChange={(e) => {
+                setWindowSize(e.target.value as "both" | "3x3" | "20x20");
+                setResult(null);
+              }}
               disabled={isSubmitting}
             >
               <option value="both">Compare 3×3 vs. 20×20</option>
-              <option value="3x3">3×3 Window Only (Sharper)</option>
+              <option value="3x3">3×3 Window Only (Fine Detail)</option>
               <option value="20x20">20×20 Window Only (Smoother)</option>
             </select>
           </label>
@@ -216,7 +221,10 @@ export function StereoDepth() {
               step="any"
               required
               value={baselineM}
-              onChange={(e) => setBaselineM(e.target.value)}
+              onChange={(e) => {
+                setBaselineM(e.target.value);
+                setResult(null);
+              }}
               disabled={isSubmitting}
             />
           </label>
@@ -229,7 +237,10 @@ export function StereoDepth() {
               step="any"
               required
               value={focalLengthPx}
-              onChange={(e) => setFocalLengthPx(e.target.value)}
+              onChange={(e) => {
+                setFocalLengthPx(e.target.value);
+                setResult(null);
+              }}
               disabled={isSubmitting}
             />
           </label>
@@ -243,7 +254,10 @@ export function StereoDepth() {
               step="1"
               required
               value={maxDisparity}
-              onChange={(e) => setMaxDisparity(e.target.value)}
+              onChange={(e) => {
+                setMaxDisparity(e.target.value);
+                setResult(null);
+              }}
               disabled={isSubmitting}
             />
           </label>
@@ -293,75 +307,88 @@ export function StereoDepth() {
             </p>
           </article>
 
-          {result.results.map((item) => (
-            <article key={item.window_size} className="panel full-span">
-              <div className="panel-header">
-                <h2>SSD Window {item.window_size}</h2>
-                <span className="workspace-tag">
-                  {item.runtime_ms.toFixed(1)} ms • {item.valid_pixel_pct}% valid
-                </span>
-              </div>
-
-              <div className="cv-metrics-grid cv-metrics-grid--expanded">
-                <div className="cv-stat">
-                  <span className="cv-label">Mean Disparity</span>
-                  <span className="cv-value">{item.mean_disparity} px</span>
-                </div>
-                <div className="cv-stat">
-                  <span className="cv-label">Disparity Range</span>
-                  <span className="cv-value">
-                    {item.min_disparity}–{item.max_disparity} px
+          {result.results.map((item) => {
+            const hasReliableDepth = item.valid_pixel_pct > 0;
+            return (
+              <article key={item.window_size} className="panel full-span">
+                <div className="panel-header">
+                  <h2>SSD Window {item.window_size}</h2>
+                  <span className="workspace-tag">
+                    {item.runtime_ms.toFixed(1)} ms • {item.valid_pixel_pct}%
+                    valid
                   </span>
                 </div>
-                <div className="cv-stat">
-                  <span className="cv-label">Mean Depth (Z)</span>
-                  <span className="cv-value">{item.mean_depth_m} m</span>
-                </div>
-                <div className="cv-stat">
-                  <span className="cv-label">Depth Range</span>
-                  <span className="cv-value">
-                    {item.min_depth_m}–{item.max_depth_m} m
-                  </span>
-                </div>
-              </div>
 
-              <div className="stereo-heatmaps-grid">
-                <figure className="cv-stage-card">
-                  <div className="cv-stage-header">
-                    <span className="cv-stage-badge">D</span>
-                    <strong>Disparity Heatmap ({item.window_size})</strong>
+                {!hasReliableDepth ? (
+                  <p className="muted-label">
+                    No reliable depth detected — images appear identical,
+                    unmatched, or lack sufficient texture.
+                  </p>
+                ) : (
+                  <div className="cv-metrics-grid cv-metrics-grid--expanded">
+                    <div className="cv-stat">
+                      <span className="cv-label">Mean Disparity</span>
+                      <span className="cv-value">{item.mean_disparity} px</span>
+                    </div>
+                    <div className="cv-stat">
+                      <span className="cv-label">Disparity Range</span>
+                      <span className="cv-value">
+                        {item.min_disparity}–{item.max_disparity} px
+                      </span>
+                    </div>
+                    <div className="cv-stat">
+                      <span className="cv-label">Mean Depth (Z)</span>
+                      <span className="cv-value">{item.mean_depth_m} m</span>
+                    </div>
+                    <div className="cv-stat">
+                      <span className="cv-label">Depth Range</span>
+                      <span className="cv-value">
+                        {item.min_depth_m}–{item.max_depth_m} m
+                      </span>
+                    </div>
                   </div>
-                  <div className="cv-stage-frame stereo-frame">
-                    <img
-                      src={item.disparity_heatmap}
-                      alt={`Disparity heatmap for ${item.window_size} SSD`}
-                      className="cv-stage-img"
-                    />
-                  </div>
-                  <figcaption className="cv-stage-caption">
-                    Warmer colors indicate larger pixel shift (closer/elevated objects).
-                  </figcaption>
-                </figure>
+                )}
 
-                <figure className="cv-stage-card">
-                  <div className="cv-stage-header">
-                    <span className="cv-stage-badge">Z</span>
-                    <strong>Depth Map Heatmap ({item.window_size})</strong>
-                  </div>
-                  <div className="cv-stage-frame stereo-frame">
-                    <img
-                      src={item.depth_heatmap}
-                      alt={`Depth heatmap for ${item.window_size} SSD`}
-                      className="cv-stage-img"
-                    />
-                  </div>
-                  <figcaption className="cv-stage-caption">
-                    Computed from Z = (B × f) / d with 5th–95th percentile contrast clipping.
-                  </figcaption>
-                </figure>
-              </div>
-            </article>
-          ))}
+                <div className="stereo-heatmaps-grid">
+                  <figure className="cv-stage-card">
+                    <div className="cv-stage-header">
+                      <span className="cv-stage-badge">D</span>
+                      <strong>Disparity Heatmap ({item.window_size})</strong>
+                    </div>
+                    <div className="cv-stage-frame stereo-frame">
+                      <img
+                        src={item.disparity_heatmap}
+                        alt={`Disparity heatmap for ${item.window_size} SSD`}
+                        className="cv-stage-img"
+                      />
+                    </div>
+                    <figcaption className="cv-stage-caption">
+                      Warmer colors indicate larger pixel shift (closer
+                      objects); unmatched pixels are masked black.
+                    </figcaption>
+                  </figure>
+
+                  <figure className="cv-stage-card">
+                    <div className="cv-stage-header">
+                      <span className="cv-stage-badge">Z</span>
+                      <strong>Depth Map Heatmap ({item.window_size})</strong>
+                    </div>
+                    <div className="cv-stage-frame stereo-frame">
+                      <img
+                        src={item.depth_heatmap}
+                        alt={`Depth heatmap for ${item.window_size} SSD`}
+                        className="cv-stage-img"
+                      />
+                    </div>
+                    <figcaption className="cv-stage-caption">
+                      Computed from Z = (B × f) / d with 5th–95th percentile
+                      contrast clipping.
+                    </figcaption>
+                  </figure>
+                </div>
+              </article>
+            );
+          })}
         </section>
       )}
     </div>

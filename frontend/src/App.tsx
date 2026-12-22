@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnalysisReport } from "./components/AnalysisReport";
 import { FloodAssessment } from "./components/FloodAssessment";
 import { ImageUploader } from "./components/ImageUploader";
@@ -24,10 +24,10 @@ const moduleDetails = {
     checklist: [
       "Upload a PNG, JPG, or WebP satellite image",
       "Classify land cover using the EuroSAT CNN",
-      "Extract water and vegetation HSV masks",
+      "Extract blue/green HSV color proxy masks",
       "Apply Gaussian denoising + 3×3 sharpening filter",
       "Compute Sobel gradient magnitude and Canny edges",
-      "Rectify tilted views via 4-point warpPerspective",
+      "Demonstrate 4-point warpPerspective on a simulated tilt",
       "Generate BLIP caption, ViT check & 4-section LLM report",
     ],
   },
@@ -49,14 +49,14 @@ const moduleDetails = {
     eyebrow: "MODULE 03",
     title: "Stereo Depth & Elevation",
     description:
-      "Compute dense disparity and metric terrain depth from rectified left/right stereo pairs.",
+      "Compute dense disparity and pinhole depth from rectified left/right stereo pairs.",
     checklist: [
       "Upload matching Left and Right stereo images",
       "Select 3×3 vs. 20×20 SSD window comparison",
       "Configure camera baseline B and focal length f",
-      "Run Sum of Square Differences (SSD) matching",
-      "Convert disparity d into depth Z = (B × f) / d",
-      "Compare disparity sharpness vs. smoothness",
+      "Run SSD matching with left-right confidence check",
+      "Convert valid disparity d into depth Z = (B × f) / d",
+      "Compare disparity detail vs. smoothness",
     ],
   },
 };
@@ -71,14 +71,20 @@ export function App() {
   // Configurable backend URL (supports localhost & Google Colab pyngrok tunnels)
   const [apiUrlInput, setApiUrlInput] = useState(() => getApiBaseUrl());
   const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
+  const healthRequestId = useRef(0);
 
   async function verifyBackend(urlToCheck: string) {
+    const reqId = ++healthRequestId.current;
     setApiStatus("checking");
     try {
       await checkBackendHealth(urlToCheck);
-      setApiStatus("online");
+      if (reqId === healthRequestId.current) {
+        setApiStatus("online");
+      }
     } catch {
-      setApiStatus("offline");
+      if (reqId === healthRequestId.current) {
+        setApiStatus("offline");
+      }
     }
   }
 
@@ -119,9 +125,6 @@ export function App() {
   function handleModuleChange(module: Module) {
     if (isSubmitting) return;
     setActiveModule(module);
-    setError(null);
-    setResult(null);
-    setSelectedFile(null);
   }
 
   const details = moduleDetails[activeModule];
@@ -145,7 +148,9 @@ export function App() {
 
         <div className="api-config-bar" aria-label="Backend API configuration">
           <div className="api-config-label-row">
-            <label htmlFor="backend-api-url">Backend API URL (Local / Colab ngrok)</label>
+            <label htmlFor="backend-api-url">
+              Backend API URL (Local / Colab ngrok)
+            </label>
             <span className={`api-status api-status--${apiStatus}`}>
               {apiStatus === "online"
                 ? "Connected"
@@ -160,7 +165,7 @@ export function App() {
               type="url"
               value={apiUrlInput}
               onChange={(e) => setApiUrlInput(e.target.value)}
-              placeholder="http://localhost:8000 or [https://xxxx.ngrok-free.app](https://xxxx.ngrok-free.app)"
+              placeholder="http://localhost:8000 or https://xxxx.ngrok-free.app"
             />
             <button
               type="button"
@@ -246,50 +251,54 @@ export function App() {
                 ? "Visual OpenCV features, CNN labels, and the 4-section report operate on uploaded RGB tiles."
                 : activeModule === "risk-assessment"
                   ? "A normal JPG or PNG image alone cannot provide reliable elevation or flow-accumulation measurements."
-                  : "Upload rectified stereo pairs of identical resolution (e.g., Middlebury or US3D stereo crops) for accurate SSD matching."}
+                  : "Upload rectified pinhole stereo pairs of identical resolution (e.g., Middlebury stereo pairs) for accurate SSD matching."}
             </p>
           </div>
         </aside>
 
         <section className="module-workspace">
-          {activeModule === "image-analysis" ? (
-            <>
-              <div className="workspace-heading">
-                <div>
-                  <p className="workspace-eyebrow">IMAGE PROCESSING &amp; AI REPORTING</p>
-                  <h2>Analyse a Satellite Image</h2>
-                  <p>
-                    Select an image to run land-cover classification, 6-stage
-                    OpenCV extraction, and automated intelligence reporting.
-                  </p>
-                </div>
-                <span className="workspace-tag">CNN + OpenCV + LLM</span>
+          <div hidden={activeModule !== "image-analysis"}>
+            <div className="workspace-heading">
+              <div>
+                <p className="workspace-eyebrow">
+                  IMAGE PROCESSING &amp; AI REPORTING
+                </p>
+                <h2>Analyse a Satellite Image</h2>
+                <p>
+                  Select an image to run land-cover classification, 6-stage
+                  OpenCV extraction, and automated intelligence reporting.
+                </p>
               </div>
+              <span className="workspace-tag">CNN + OpenCV + LLM</span>
+            </div>
 
-              <ImageUploader
-                selectedFile={selectedFile}
-                isSubmitting={isSubmitting}
-                onFileSelect={(file) => {
-                  setSelectedFile(file);
-                  setResult(null);
-                  setError(null);
-                }}
-                onSubmit={handleAnalyze}
-              />
+            <ImageUploader
+              selectedFile={selectedFile}
+              isSubmitting={isSubmitting}
+              onFileSelect={(file) => {
+                setSelectedFile(file);
+                setResult(null);
+                setError(null);
+              }}
+              onSubmit={handleAnalyze}
+            />
 
-              {error && (
-                <div className="alert-error" role="alert">
-                  <strong>Analysis Error:</strong> {error}
-                </div>
-              )}
+            {error && (
+              <div className="alert-error" role="alert">
+                <strong>Analysis Error:</strong> {error}
+              </div>
+            )}
 
-              {result && <AnalysisReport data={result} />}
-            </>
-          ) : activeModule === "risk-assessment" ? (
-            <FloodAssessment/>
-          ) : (
-            <StereoDepth/>
-          )}
+            {result && <AnalysisReport data={result} />}
+          </div>
+
+          <div hidden={activeModule !== "risk-assessment"}>
+            <FloodAssessment />
+          </div>
+
+          <div hidden={activeModule !== "stereo-depth"}>
+            <StereoDepth />
+          </div>
         </section>
       </div>
 

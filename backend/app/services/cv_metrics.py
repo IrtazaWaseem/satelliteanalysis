@@ -37,28 +37,40 @@ def extract_cv_metrics(
 ) -> tuple[dict[str, float], dict[str, str]]:
     """Extract classical OpenCV metrics and 6 Base64 PNG visual stages.
 
-    When ``warp_src_pts`` is omitted, stage 6 demonstrates a simulated
-    oblique-tilt perspective rectification using fixed corner offsets.
+    Normalizes input images to a 256 px max dimension so edge and gradient
+    metrics remain consistent across upload resolutions.
     """
     if image_rgb.ndim != 3 or image_rgb.shape[2] != 3:
         raise ValueError("Expected an RGB image with shape (H, W, 3).")
 
-    hsv = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2HSV)
+    # Normalize working resolution so metrics are consistent across upload sizes.
+    h0, w0 = image_rgb.shape[:2]
+    target_dim = 256
+    if max(h0, w0) != target_dim:
+        scale = target_dim / float(max(h0, w0))
+        new_w = max(1, round(w0 * scale))
+        new_h = max(1, round(h0 * scale))
+        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+        work_rgb = cv2.resize(image_rgb, (new_w, new_h), interpolation=interp)
+    else:
+        work_rgb = image_rgb
 
-    # 1. Water mask (HSV blue/cyan segmentation, H in [86, 140])
+    hsv = cv2.cvtColor(work_rgb, cv2.COLOR_RGB2HSV)
+
+    # 1. Blue-pixel water proxy mask (HSV blue/cyan segmentation, H in [86, 140])
     lower_water = np.array([86, 40, 30], dtype=np.uint8)
     upper_water = np.array([140, 255, 255], dtype=np.uint8)
     water_mask = cv2.inRange(hsv, lower_water, upper_water)
     water_pct = float(np.mean(water_mask > 0) * 100.0)
 
-    # 2. Vegetation mask (HSV green foliage segmentation, H in [30, 85])
+    # 2. Green-pixel vegetation proxy mask (HSV green segmentation, H in [30, 85])
     lower_veg = np.array([30, 35, 25], dtype=np.uint8)
     upper_veg = np.array([85, 255, 255], dtype=np.uint8)
     vegetation_mask = cv2.inRange(hsv, lower_veg, upper_veg)
     vegetation_pct = float(np.mean(vegetation_mask > 0) * 100.0)
 
-    # 3. Gaussian denoising + 3x3 sharpening kernel
-    denoised_rgb = cv2.GaussianBlur(image_rgb, (3, 3), 0)
+    # 3. Gaussian denoising + 3x3 sharpening kernel (visual enhancement stage)
+    denoised_rgb = cv2.GaussianBlur(work_rgb, (3, 3), 0)
     sharpen_kernel = np.array(
         [
             [0, -1, 0],
@@ -69,11 +81,11 @@ def extract_cv_metrics(
     )
     sharpened_rgb = cv2.filter2D(denoised_rgb, -1, sharpen_kernel)
 
-    # Grayscale conversion for gradient and edge operators
-    gray = cv2.cvtColor(sharpened_rgb, cv2.COLOR_RGB2GRAY)
+    # Use denoised grayscale for gradients and edges so sharpening doesn't amplify noise.
+    denoised_gray = cv2.cvtColor(denoised_rgb, cv2.COLOR_RGB2GRAY)
 
-    # 4. Sobel X/Y gradient magnitude + vertical texture gradient
-    blurred_gray = cv2.GaussianBlur(gray.astype(np.float32), (5, 5), 0)
+    # 4. Sobel X/Y gradient magnitude + normalized vertical texture gradient
+    blurred_gray = cv2.GaussianBlur(denoised_gray.astype(np.float32), (5, 5), 0)
     sobel_x = cv2.Sobel(blurred_gray, cv2.CV_32F, 1, 0, ksize=3)
     sobel_y = cv2.Sobel(blurred_gray, cv2.CV_32F, 0, 1, ksize=3)
     sobel_mag = cv2.magnitude(sobel_x, sobel_y)
@@ -83,15 +95,18 @@ def extract_cv_metrics(
     cv2.normalize(sobel_mag, sobel_mag_norm, 0.0, 255.0, cv2.NORM_MINMAX)
     sobel_mag_uint8 = sobel_mag_norm.astype(np.uint8)
 
+    # 1020 is the theoretical maximum 3x3 Sobel response on 8-bit grayscale input.
     row_profile = np.mean(np.abs(sobel_y), axis=1)
-    texture_gradient = float(np.clip(np.mean(row_profile) * 2.5, 0.0, 100.0))
+    texture_gradient = float(
+        np.clip((np.mean(row_profile) / 1020.0) * 100.0, 0.0, 100.0)
+    )
 
-    # 5. Canny edge detection
-    canny_edges = cv2.Canny(gray, threshold1=100, threshold2=200)
+    # 5. Canny edge detection on denoised grayscale
+    canny_edges = cv2.Canny(denoised_gray, threshold1=100, threshold2=200)
     edge_density = float(np.mean(canny_edges > 0))
 
     # 6. 4-point perspective warp (custom corners or simulated oblique-tilt correction)
-    h, w = image_rgb.shape[:2]
+    h, w = work_rgb.shape[:2]
     if warp_src_pts is not None:
         src_pts = np.array(warp_src_pts, dtype=np.float32)
         if src_pts.shape != (4, 2):
@@ -116,7 +131,7 @@ def extract_cv_metrics(
         dtype=np.float32,
     )
     homography = cv2.getPerspectiveTransform(src_pts, dst_pts)
-    perspective_warped = cv2.warpPerspective(image_rgb, homography, (w, h))
+    perspective_warped = cv2.warpPerspective(work_rgb, homography, (w, h))
 
     metrics = {
         "water_pct": round(float(np.clip(water_pct, 0.0, 100.0)), 4),

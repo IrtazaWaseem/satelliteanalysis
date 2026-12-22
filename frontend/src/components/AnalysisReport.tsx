@@ -5,7 +5,6 @@ import {
   type GeospatialReportResponse,
   type TerrainAnalysisResponse,
 } from "../schemas/terrainRisk";
-import { AnalysisModeBadge } from "./AnalysisModeBadge";
 
 interface AnalysisReportProps {
   data: TerrainAnalysisResponse;
@@ -40,8 +39,8 @@ function buildMarkdownReport(
     `- **Tone / Focus:** ${report.tone} / ${report.focus_area}`,
     "",
     "## Extracted OpenCV Metrics",
-    `- Water Coverage: ${data.cv_metrics.water_pct.toFixed(2)}%`,
-    `- Vegetation Coverage: ${data.cv_metrics.vegetation_pct.toFixed(2)}%`,
+    `- Blue-Pixel Water Proxy: ${data.cv_metrics.water_pct.toFixed(2)}%`,
+    `- Green-Pixel Vegetation Proxy: ${data.cv_metrics.vegetation_pct.toFixed(2)}%`,
     `- Canny Edge Density: ${edgePct}%`,
     `- Sobel Magnitude (Mean): ${data.cv_metrics.sobel_magnitude_mean.toFixed(2)}`,
     `- Vertical Texture Gradient: ${data.cv_metrics.vertical_texture_gradient.toFixed(2)}`,
@@ -120,7 +119,11 @@ export function AnalysisReport({ data }: AnalysisReportProps) {
   function handleDownloadMarkdown() {
     const md = buildMarkdownReport(data, report);
     const slug = land_cover.predicted_class.toLowerCase();
-    triggerDownload(md, `satellite_report_${slug}.md`, "text/markdown;charset=utf-8");
+    triggerDownload(
+      md,
+      `satellite_report_${slug}.md`,
+      "text/markdown;charset=utf-8"
+    );
   }
 
   function handleDownloadJson() {
@@ -140,14 +143,14 @@ export function AnalysisReport({ data }: AnalysisReportProps) {
   const visualStages = [
     {
       step: "01",
-      title: "Water Mask",
-      caption: `HSV blue/cyan threshold (${cv_metrics.water_pct.toFixed(2)}% coverage)`,
+      title: "Blue-Pixel Mask (Water Proxy)",
+      caption: `HSV blue/cyan color proxy (${cv_metrics.water_pct.toFixed(2)}% coverage)`,
       src: cv_visuals.water_mask,
     },
     {
       step: "02",
-      title: "Vegetation Mask",
-      caption: `HSV green foliage threshold (${cv_metrics.vegetation_pct.toFixed(2)}% coverage)`,
+      title: "Green-Pixel Mask (Vegetation Proxy)",
+      caption: `HSV green foliage color proxy (${cv_metrics.vegetation_pct.toFixed(2)}% coverage)`,
       src: cv_visuals.vegetation_mask,
     },
     {
@@ -165,15 +168,15 @@ export function AnalysisReport({ data }: AnalysisReportProps) {
     {
       step: "05",
       title: "Canny Edges",
-      caption: `Road & structure edges (density: ${(cv_metrics.edge_density * 100).toFixed(2)}%)`,
+      caption: `Denoised structure edges (density: ${(cv_metrics.edge_density * 100).toFixed(2)}%)`,
       src: cv_visuals.canny_edges,
     },
-     {
-  step: "06",
-  title: "Perspective Warp Demo",
-  caption: "Simulated oblique-tilt rectification via 4-point warpPerspective",
-  src: cv_visuals.perspective_warped,
-},
+    {
+      step: "06",
+      title: "Perspective Warp Demo",
+      caption: "Simulated oblique-tilt rectification via 4-point warpPerspective",
+      src: cv_visuals.perspective_warped,
+    },
   ];
 
   const reportBlocks = [
@@ -200,12 +203,15 @@ export function AnalysisReport({ data }: AnalysisReportProps) {
   ];
 
   return (
-    <section className="report-grid" aria-label="Satellite image analysis results">
-      {/* Image analysis status + Vision-Language caption */}
+    <section
+      className="report-grid"
+      aria-label="Satellite image analysis results"
+    >
+      {/* Vision-Language caption + ViT cross-check */}
       <article className="panel">
         <div className="panel-header">
           <h2>Vision-Language Context</h2>
-          <AnalysisModeBadge/>
+          <span className="pill">RGB Tile</span>
         </div>
 
         <p className="blip-caption-box">
@@ -214,7 +220,9 @@ export function AnalysisReport({ data }: AnalysisReportProps) {
 
         <div className="vit-row">
           <span className="muted-label">ViT Scene Check:</span>
-          <span className={`vit-badge vit-badge--${report.vit_verification.status}`}>
+          <span
+            className={`vit-badge vit-badge--${report.vit_verification.status}`}
+          >
             {report.vit_verification.top_label}
             {report.vit_verification.status !== "skipped"
               ? ` (${(report.vit_verification.confidence * 100).toFixed(1)}%) • ${report.vit_verification.status}`
@@ -260,17 +268,17 @@ export function AnalysisReport({ data }: AnalysisReportProps) {
       <article className="panel full-span">
         <div className="panel-header">
           <h2>Visual Image Metrics</h2>
-          <span className="muted-label">OpenCV Features</span>
+          <span className="muted-label">OpenCV Features (256 px Normalized)</span>
         </div>
 
         <div className="cv-metrics-grid cv-metrics-grid--expanded">
           <div className="cv-stat">
-            <span className="cv-label">Water Coverage</span>
+            <span className="cv-label">Water Proxy (Blue HSV)</span>
             <span className="cv-value">{cv_metrics.water_pct.toFixed(2)}%</span>
           </div>
 
           <div className="cv-stat">
-            <span className="cv-label">Vegetation Coverage</span>
+            <span className="cv-label">Vegetation Proxy (Green HSV)</span>
             <span className="cv-value">
               {cv_metrics.vegetation_pct.toFixed(2)}%
             </span>
@@ -305,7 +313,8 @@ export function AnalysisReport({ data }: AnalysisReportProps) {
           <div>
             <h2>Geospatial Intelligence Report</h2>
             <span className="muted-label">
-              Engine: <strong>{report.llm_model_used}</strong> ({report.generation_mode})
+              Engine: <strong>{report.llm_model_used}</strong> (
+              {report.generation_mode})
             </span>
           </div>
           <span className="workspace-tag">BLIP • ViT • LLM</span>

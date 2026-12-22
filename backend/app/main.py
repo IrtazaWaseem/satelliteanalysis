@@ -223,8 +223,8 @@ async def stereo_compute_depth(
     left_image: Annotated[UploadFile, File(...)],
     right_image: Annotated[UploadFile, File(...)],
     window_size: Annotated[str, Form()] = "both",
-    baseline_m: Annotated[float, Form(gt=0.0)] = 0.5,
-    focal_length_px: Annotated[float, Form(gt=0.0)] = 700.0,
+    baseline_m: Annotated[float, Form(gt=0.0, allow_inf_nan=False)] = 0.5,
+    focal_length_px: Annotated[float, Form(gt=0.0, allow_inf_nan=False)] = 700.0,
     max_disparity: Annotated[int, Form(ge=8, le=128)] = 64,
 ) -> StereoDepthResponse:
     allowed_types = {

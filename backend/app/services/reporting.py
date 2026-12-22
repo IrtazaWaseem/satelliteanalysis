@@ -38,6 +38,7 @@ EUROSAT_VIT_KEYWORDS: dict[str, tuple[str, ...]] = {
 
 _vision_lock = threading.Lock()
 _llm_lock = threading.Lock()
+_infer_lock = threading.Lock()
 
 _gemini_client: Any = None
 
@@ -99,7 +100,10 @@ def _get_gemini_client() -> Any | None:
         try:
             from google import genai
 
-            _gemini_client = genai.Client(api_key=settings.gemini_api_key)
+            _gemini_client = genai.Client(
+                api_key=settings.gemini_api_key,
+                http_options={"timeout": 15_000, "retry_options": {"attempts": 1}},
+            )
             return _gemini_client
         except Exception:
             logger.exception("Failed to initialize google-genai client.")
@@ -226,10 +230,7 @@ def generate_blip_caption(
 ) -> str:
     """Generate a scene caption with BLIP when ENABLE_HF_VISION=true."""
     if not settings.enable_hf_vision:
-        return (
-            f"Aerial satellite tile classified as {fallback_label} "
-            "(set ENABLE_HF_VISION=true in .env for live BLIP captioning)."
-        )
+        return f"Aerial satellite tile classified as {fallback_label}."
 
     if not _ensure_blip_loaded():
         return f"Overhead satellite view showing features consistent with {fallback_label}."
@@ -247,7 +248,7 @@ def generate_blip_caption(
         )
         inputs = _move_inputs_to_device(raw_inputs, device=device, dtype=dtype)
 
-        with torch.no_grad():
+        with _infer_lock, torch.no_grad():
             output_ids = _blip_model.generate(**inputs, max_new_tokens=40)
 
         caption = str(
@@ -267,7 +268,7 @@ def verify_with_vit(
     if not settings.enable_vit:
         return VitVerification(
             model_name=settings.vit_model_id,
-            top_label="Disabled (ENABLE_VIT=false)",
+            top_label="Not run",
             confidence=0.0,
             status="skipped",
         )
@@ -289,7 +290,7 @@ def verify_with_vit(
         raw_inputs = _vit_processor(images=pil_img, return_tensors="pt")
         inputs = _move_inputs_to_device(raw_inputs, device=device, dtype=dtype)
 
-        with torch.no_grad():
+        with _infer_lock, torch.no_grad():
             logits = _vit_model(**inputs).logits
             probs = torch.softmax(logits, dim=-1)[0]
             top_prob, top_idx = torch.max(probs, dim=-1)
@@ -345,6 +346,20 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
     return None
 
 
+def _extract_numbers(text: str) -> list[float]:
+    return [float(x) for x in re.findall(r"\d+(?:\.\d+)?", text)]
+
+
+def _passes_number_grounding(user_msg: str, sections: ReportSections) -> bool:
+    """Reject LLM outputs that hallucinate large measurements not present in inputs."""
+    allowed = _extract_numbers(user_msg) + [100.0]
+    combined = " ".join(sections.model_dump().values())
+    for num in _extract_numbers(combined):
+        if num > 10.0 and all(abs(num - ref) > 1.0 for ref in allowed):
+            return False
+    return True
+
+
 def _build_grounded_prompts(
     land_cover: LandCoverPrediction,
     cv_metrics: CvMetrics,
@@ -353,22 +368,23 @@ def _build_grounded_prompts(
     tone: str,
     focus_area: str,
 ) -> tuple[str, str]:
-    payload = {
+    payload: dict[str, Any] = {
         "cnn_land_cover": land_cover.predicted_class,
         "cnn_confidence_pct": round(land_cover.confidence * 100.0, 2),
         "top_k_classes": [
             {"label": item.label, "pct": round(item.probability * 100.0, 2)}
             for item in land_cover.top_k
         ],
-        "water_coverage_pct": cv_metrics.water_pct,
-        "vegetation_coverage_pct": cv_metrics.vegetation_pct,
+        "blue_water_proxy_pct": cv_metrics.water_pct,
+        "green_vegetation_proxy_pct": cv_metrics.vegetation_pct,
         "canny_edge_density_pct": round(cv_metrics.edge_density * 100.0, 2),
         "sobel_magnitude_mean": cv_metrics.sobel_magnitude_mean,
         "vertical_texture_gradient": cv_metrics.vertical_texture_gradient,
         "blip_caption": blip_caption,
-        "vit_scene_context": vit_verification.top_label,
         "vit_status": vit_verification.status,
     }
+    if vit_verification.status != "skipped":
+        payload["vit_scene_context"] = vit_verification.top_label
 
     system_msg = (
         "You are a geospatial computer-vision analyst. Return ONLY a valid JSON "
@@ -429,6 +445,13 @@ def _try_gemini(
                 return None
             sections = ReportSections.model_validate(parsed)
 
+        if not _passes_number_grounding(user_msg, sections):
+            logger.warning(
+                "Gemini model '%s' introduced ungrounded numeric claims; falling back.",
+                settings.gemini_model,
+            )
+            return None
+
         return sections, settings.gemini_model
     except Exception:
         logger.exception(
@@ -461,7 +484,7 @@ def _try_qwen_transformers(
             _qwen_model.device
         )
 
-        with torch.no_grad():
+        with _infer_lock, torch.no_grad():
             generated_ids = _qwen_model.generate(
                 **model_inputs,
                 max_new_tokens=360,
@@ -479,11 +502,24 @@ def _try_qwen_transformers(
         )
         parsed = _extract_json_object(raw_output)
         if not parsed:
-            logger.warning("HF LLM '%s' returned non-JSON output.", settings.hf_llm_model_id)
+            logger.warning(
+                "HF LLM '%s' returned non-JSON output.", settings.hf_llm_model_id
+            )
             return None
-        return ReportSections.model_validate(parsed), settings.hf_llm_model_id
+
+        sections = ReportSections.model_validate(parsed)
+        if not _passes_number_grounding(user_msg, sections):
+            logger.warning(
+                "HF LLM '%s' introduced ungrounded numbers; falling back.",
+                settings.hf_llm_model_id,
+            )
+            return None
+
+        return sections, settings.hf_llm_model_id
     except Exception:
-        logger.exception("HF LLM '%s' generation failed; falling back.", settings.hf_llm_model_id)
+        logger.exception(
+            "HF LLM '%s' generation failed; falling back.", settings.hf_llm_model_id
+        )
         return None
 
 
@@ -507,7 +543,7 @@ def _build_template_sections(
         "SeaLake",
     }:
         risk_line = (
-            "Elevated surface-water presence is visible in this RGB tile. "
+            "Elevated surface-water proxy presence is visible in this RGB tile. "
             "Pair these visual metrics with DEM elevation, slope, and flow accumulation "
             "in Module 02 (Flood Risk Assessment) before drawing flood conclusions."
         )
@@ -519,7 +555,7 @@ def _build_template_sections(
         risk_line = (
             "High structural edge density indicates built-up surface features that can "
             "increase runoff sensitivity. Verify terrain elevation and drainage metrics "
-            "in Module 02 and stereo height profiles in Module 03."
+            "in Module 02 and stereo depth profiles in Module 03."
         )
     else:
         risk_line = (
@@ -531,7 +567,7 @@ def _build_template_sections(
         f"ViT scene verification ({vit_verification.top_label}) marked the prediction as "
         f"{vit_verification.status}."
         if vit_verification.status != "skipped"
-        else "ViT cross-verification is currently skipped."
+        else "ViT cross-verification was not enabled for this run."
     )
 
     return ReportSections(
@@ -544,10 +580,11 @@ def _build_template_sections(
             f"{f', followed by {top_alts}' if top_alts else ''}. {vit_note}"
         ),
         water_and_roads=(
-            f"OpenCV HSV segmentation measured {cv_metrics.water_pct:.2f}% water-like coverage "
-            f"and {cv_metrics.vegetation_pct:.2f}% vegetation coverage. Canny edge density reached "
-            f"{edge_pct:.2f}% with a mean Sobel magnitude of {cv_metrics.sobel_magnitude_mean:.2f} "
-            f"and vertical texture gradient of {cv_metrics.vertical_texture_gradient:.2f}."
+            f"OpenCV HSV color segmentation measured {cv_metrics.water_pct:.2f}% blue-pixel "
+            f"water proxy coverage and {cv_metrics.vegetation_pct:.2f}% green-pixel vegetation "
+            f"proxy coverage. Canny edge density reached {edge_pct:.2f}% with a mean Sobel "
+            f"magnitude of {cv_metrics.sobel_magnitude_mean:.2f} and vertical texture gradient "
+            f"of {cv_metrics.vertical_texture_gradient:.2f}."
         ),
         risk_advisory=risk_line,
     )
@@ -585,7 +622,7 @@ def synthesize_report(
                 sections=sections,
             )
 
-    if settings.llm_provider == "transformers":
+    if settings.llm_provider in {"transformers", "auto"}:
         qwen_result = _try_qwen_transformers(system_msg, user_msg)
         if qwen_result is not None:
             sections, model_name = qwen_result

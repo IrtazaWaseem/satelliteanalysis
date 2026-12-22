@@ -1,5 +1,16 @@
-from pydantic import BaseModel, Field
 from typing import Literal
+
+from pydantic import BaseModel, Field
+
+ReportTone = Literal["Technical Analyst", "Executive Brief", "Simple Summary"]
+ReportFocusArea = Literal[
+    "General Overview",
+    "Flood Risk",
+    "Urban Infrastructure",
+    "Vegetation & Agriculture",
+]
+EsaWorldCoverCode = Literal[10, 20, 30, 40, 50, 60, 80, 90, 95, 100]
+
 
 class ClassProbability(BaseModel):
     label: str = Field(..., min_length=1)
@@ -56,10 +67,10 @@ class GeospatialReportResponse(BaseModel):
 class ReportRegenerateRequest(BaseModel):
     land_cover: LandCoverPrediction
     cv_metrics: CvMetrics
-    blip_caption: str = Field(..., min_length=1)
+    blip_caption: str = Field(..., min_length=1, max_length=500)
     vit_verification: VitVerification
-    tone: str = Field(default="Technical Analyst", min_length=1)
-    focus_area: str = Field(default="General Overview", min_length=1)
+    tone: ReportTone = "Technical Analyst"
+    focus_area: ReportFocusArea = "General Overview"
 
 
 class TerrainAnalysisResponse(BaseModel):
@@ -69,19 +80,16 @@ class TerrainAnalysisResponse(BaseModel):
     intelligence_report: GeospatialReportResponse
 
 
-EsaWorldCoverCode = Literal[10, 20, 30, 40, 50, 60, 80, 90, 95, 100]
-
-
 class FloodAssessmentRequest(BaseModel):
-    elevation: float
-    slope: float = Field(..., ge=0)
-    water_occurrence: float = Field(..., ge=0, le=100)
+    elevation: float = Field(..., ge=-500.0, le=9000.0, allow_inf_nan=False)
+    slope: float = Field(..., ge=0.0, le=90.0, allow_inf_nan=False)
+    water_occurrence: float = Field(..., ge=0.0, le=100.0, allow_inf_nan=False)
     landcover: EsaWorldCoverCode
-    flow_accumulation: float = Field(..., ge=0)
+    flow_accumulation: float = Field(..., ge=0.0, allow_inf_nan=False)
 
 
 class FloodAssessmentResponse(BaseModel):
-    model_score: float = Field(..., ge=0, le=1)
+    model_score: float = Field(..., ge=0.0, le=1.0)
     prediction: str
 
 
